@@ -8,6 +8,7 @@ const { btn, sendNative, getEnv } = require('./nativeFlow');
 const router = require('./router');
 const registry = require('../commands/registry');
 const config = require('../config');
+const { isYouTubeUrl, runYouTube, YouTubeDownloadError } = require('../services/youtubeDownload');
 
 // TP_DL2: todos os comandos que baixam midia
 const SEARCH_CMDS = { ytplay: { asDoc: false }, ytplay2: { asDoc: true }, yt: { asDoc: false }, play: { asDoc: false } };
@@ -161,39 +162,16 @@ async function sendChoice(ctx, job, meta, similar) {
   });
 }
 
-// TP_YT: tenta varios clientes do YouTube (idade/login) + cookies.txt
-let ytNode = true;
-function cookiesArgs() {
-  const c = getEnv('YT_COOKIES') || path.join(process.cwd(), 'cookies.txt');
-  try { if (fs.existsSync(c)) return ['--cookies', c]; } catch (_) {}
-  return [];
-}
-const YT_TRIES = [[], ['--extractor-args', 'youtube:player_client=tv_embedded'], ['--extractor-args', 'youtube:player_client=android_vr'], ['--extractor-args', 'youtube:player_client=ios'], ['--extractor-args', 'youtube:player_client=mweb']];
-const isYt = (u) => /(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/i.test(String(u || ''));
-async function runDl(url, args, timeoutMs, watch) {
-  if (!isYt(url)) return run(args, timeoutMs, watch);
-  let lastErr = null;
-  const base = cookiesArgs();
-  for (let i = 0; i < YT_TRIES.length; i++) {
-    const extra = (ytNode ? ['--js-runtimes', 'node'] : []).concat(base, YT_TRIES[i]);
-    try { return await run(extra.concat(args), timeoutMs, watch); }
-    catch (e) {
-      lastErr = e;
-      const m = String(e.message || '');
-      if (/kill|SIGKILL/i.test(m)) throw e;
-      if (ytNode && /no such option|unrecognized arguments|js-runtimes/i.test(m)) { ytNode = false; i--; continue; }
-      if (/Private video|Video unavailable|has been removed|copyright|not available in your country|members-only/i.test(m) && !/sign in|age/i.test(m)) break;
-    }
-  }
-  const m = String((lastErr && lastErr.message) || '');
-  if (/confirm your age|sign in to confirm|not a bot|--cookies/i.test(m)) {
-    throw new Error('O YouTube pediu login/idade para este vídeo. Coloque um arquivo cookies.txt do YouTube na pasta do bot e tente de novo (e atualize: pip install -U "yt-dlp[default]").');
-  }
-  throw lastErr || new Error('Falha ao baixar');
+function runDl(url, args, timeout, watch) {
+  if (!isYouTubeUrl(url)) return run([...args, url], timeout, watch);
+  return runYouTube(url, args.filter(a => a !== '--no-check-certificates'), {
+    timeout,
+    isCancelled: watch ? () => require('../services/downloadQueue').isCancelled() : undefined
+  });
 }
 
 async function infoFromUrl(url) {
-  const raw = await runDl(url, [url, '--dump-json', '--no-playlist', '--skip-download', '--no-warnings', '--no-check-certificates'], 60000);
+  const raw = await runDl(url, ['--dump-json', '--no-playlist', '--skip-download', '--no-warnings', '--no-check-certificates'], 60000);
   const line = raw.split('\n').find((l) => l.trim().startsWith('{')) || raw;
   const i = JSON.parse(line);
   const heights = (i.formats || []).map((f) => f.height).filter((h) => h && h > 0);
@@ -201,7 +179,7 @@ async function infoFromUrl(url) {
 }
 
 async function searchYt(q, n) {
-  const raw = await run(['ytsearch' + n + ':' + q, '--flat-playlist', '--dump-json', '--no-warnings', '--no-check-certificates'], 50000);
+  const raw = await runYouTube('ytsearch' + n + ':' + q, ['--flat-playlist', '--dump-json', '--no-warnings'], { timeout: 50000 });
   return raw.split('\n').filter((l) => l.trim().startsWith('{')).map((l) => { try { return JSON.parse(l); } catch (_) { return null; } }).filter((x) => x && x.id)
     .map((x) => ({ id: x.id, title: x.title || x.id, duration: x.duration || 0, channel: x.channel || x.uploader || 'YouTube', url: 'https://www.youtube.com/watch?v=' + x.id }));
 }
@@ -247,7 +225,7 @@ async function download(job, choice, onStatus) {
   const stamp = Date.now() + '_' + Math.floor(Math.random() * 1000);
   const tpl = path.join(outDir, 'ui_' + stamp + '.%(ext)s');
   const isAudio = choice[0] === 'a';
-  const common = ['--no-playlist', '--no-warnings', '--no-check-certificates', '-N', '8', '--retries', '3', '-o', tpl, job.url];
+  const common = ['--no-playlist', '--no-warnings', '--no-check-certificates', '-N', '8', '--retries', '3', '-o', tpl];
   if (isAudio) {
     const kb = parseInt(choice.slice(1), 10) || 128;
     await runDl(job.url, ['-f', 'bestaudio/best', '-x', '--audio-format', 'mp3', '--audio-quality', kb + 'K'].concat(common), 180000, true);
@@ -255,7 +233,10 @@ async function download(job, choice, onStatus) {
     const h = parseInt(choice.slice(1), 10);
     const fmt = h ? 'bv*[height<=' + h + ']+ba/b[height<=' + h + ']/bv*+ba/b' : 'bv*+ba/b';
     try { await runDl(job.url, ['-f', fmt, '--merge-output-format', 'mp4'].concat(common), 240000, true); }
-    catch (e) { if (/kill|SIGKILL/i.test(e.message)) throw e; await runDl(job.url, ['-f', 'best'].concat(common), 240000, true); }
+    catch (e) {
+      if (e instanceof YouTubeDownloadError ? e.code !== 'format' : /kill|SIGKILL/i.test(e.message)) throw e;
+      await runDl(job.url, ['-f', 'best'].concat(common), 240000, true);
+    }
   }
   const files = fs.readdirSync(outDir).filter((f) => f.startsWith('ui_' + stamp)).map((f) => path.join(outDir, f));
   const file = files.find((f) => /\.(mp3|mp4|m4a|webm|mkv|opus)$/i.test(f)) || files[0];
@@ -319,7 +300,13 @@ function wrapCommand(name) {
   const orig = e.handler;
   e.handler = async function (ctx) {
     let shown = false;
-    try { shown = await intercept(ctx, name); } catch (err) { console.error('[dl-ui]', name, err && err.message); }
+    try { shown = await intercept(ctx, name); } catch (err) {
+      // These search commands have independent Audius / YouTube API handlers.
+      if (err instanceof YouTubeDownloadError && ['play', 'yt'].includes(name) &&
+          !extractUrl((ctx.args || []).join(' '))) return orig.call(this, ctx);
+      if (err instanceof YouTubeDownloadError) return ctx.reply('❌ Não consegui baixar.\n' + err.message);
+      console.error('[dl-ui]', name, err && err.message);
+    }
     if (shown) return;
     return orig.call(this, ctx);
   };

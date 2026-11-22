@@ -1,37 +1,8 @@
-const { execFile } = require('child_process');
+const { runYouTube } = require('../../services/youtubeDownload');
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
 const http = require('http');
-
-function findYtDlp() {
-  const list = [
-    path.join(process.env.HOME || '', '.local/bin/yt-dlp'),
-    '/data/data/com.termux/files/usr/bin/yt-dlp',
-    'yt-dlp'
-  ];
-  for (const c of list) {
-    try { if (c === 'yt-dlp' || fs.existsSync(c)) return c; } catch (_) {}
-  }
-  return 'yt-dlp';
-}
-
-function run(bin, args, timeoutMs) {
-  return new Promise((resolve, reject) => {
-    const env = {
-      ...process.env,
-      PATH: (process.env.HOME || '') + '/.local/bin:' + (process.env.PATH || '')
-    };
-    execFile(bin, args, {
-      timeout: timeoutMs || 150000,
-      maxBuffer: 32 * 1024 * 1024,
-      env
-    }, (err, stdout, stderr) => {
-      if (err) return reject(new Error((stderr || err.message || 'erro').toString().slice(0, 400)));
-      resolve(stdout || '');
-    });
-  });
-}
 
 function getJid(ctx) {
   return ctx.jid || ctx.chatId || (ctx.msg && ctx.msg.key && ctx.msg.key.remoteJid) || null;
@@ -89,16 +60,14 @@ function buildCaption(title, artist, duration, size, link) {
 }
 
 async function searchAndDownload(query, outDir) {
-  const bin = findYtDlp();
   if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
   const stamp = Date.now();
   const outTpl = path.join(outDir, 'yp_' + stamp + '.%(ext)s');
 
-  const infoRaw = await run(bin, [
-    'ytsearch1:' + query,
+  const infoRaw = await runYouTube('ytsearch1:' + query, [
     '--dump-json', '--no-playlist', '--concurrent-fragments', '4', '--no-warnings',
-    '--skip-download', '--no-check-certificates'
-  ], 50000);
+    '--skip-download'
+  ], { timeout: 50000 });
 
   let info;
   try {
@@ -121,14 +90,13 @@ async function searchAndDownload(query, outDir) {
     thumbUrl = (sorted[0] && sorted[0].url) || thumbUrl;
   }
 
-  await run(bin, [
-    url,
+  await runYouTube(url, [
     '-N', '8',
   '-f', 'bestaudio[ext=m4a]/bestaudio/best',
     '-x', '--audio-format', 'mp3', '--audio-quality', '96K',
-    '--no-playlist', '--concurrent-fragments', '4', '--no-warnings', '--no-check-certificates',
+    '--no-playlist', '--concurrent-fragments', '4', '--no-warnings',
     '-o', outTpl
-  ], 150000);
+  ], { timeout: 150000 });
 
   const files = fs.readdirSync(outDir)
     .filter((f) => f.startsWith('yp_' + stamp))

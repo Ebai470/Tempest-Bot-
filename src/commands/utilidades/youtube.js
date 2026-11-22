@@ -1,9 +1,7 @@
-const { execFile } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { promisify } = require('util');
-const execFileAsync = promisify(execFile);
+const { isYouTubeUrl, runYouTube } = require('../../services/youtubeDownload');
 
 const MAX_BYTES = 50 * 1024 * 1024;
 const MAX_MB = 50;
@@ -12,10 +10,6 @@ function tmpDir() {
   const d = path.join(os.tmpdir(), 'beatriz_yt_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8));
   fs.mkdirSync(d, { recursive: true });
   return d;
-}
-
-function isYoutubeUrl(text) {
-  return text && /(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/i.test(text);
 }
 
 function extractUrl(text) {
@@ -55,17 +49,6 @@ function formatViews(v) {
   return String(n);
 }
 
-async function whichYtdlp() {
-  const candidates = ['yt-dlp', 'yt-dlp_linux', path.join(process.env.HOME || '', '.local/bin/yt-dlp')];
-  for (let i = 0; i < candidates.length; i++) {
-    try {
-      await execFileAsync(candidates[i], ['--version'], { timeout: 8000 });
-      return candidates[i];
-    } catch (_) {}
-  }
-  return null;
-}
-
 function findOutputFile(dir) {
   const files = fs.readdirSync(dir).map(function (f) { return path.join(dir, f); });
   const media = files.filter(function (f) {
@@ -86,15 +69,14 @@ function cleanup(dir) {
   } catch (_) {}
 }
 
-async function fetchMeta(bin, url) {
+async function fetchMeta(url) {
   try {
-    const { stdout } = await execFileAsync(bin, [
+    const stdout = await runYouTube(url, [
       '-N', '8',
     '--no-playlist', '--concurrent-fragments', '4',
       '--print', '%(title)s||%(duration)s||%(uploader)s||%(view_count)s',
-      '--skip-download',
-      url
-    ], { timeout: 45000, maxBuffer: 1024 * 1024 });
+      '--skip-download'
+    ], { timeout: 45000 });
     const line = String(stdout || '').trim().split('\n')[0] || '';
     const parts = line.split('||');
     return {
@@ -109,12 +91,7 @@ async function fetchMeta(bin, url) {
 }
 
 async function download(url, mode) {
-  const bin = await whichYtdlp();
-  if (!bin) {
-    return { ok: false, error: 'yt-dlp nao encontrado.\nNo Termux: pip install -U yt-dlp' };
-  }
-
-  const meta = await fetchMeta(bin, url);
+  const meta = await fetchMeta(url);
   const title = meta.title;
   const dir = tmpDir();
   const outTpl = path.join(dir, 'media.%(ext)s');
@@ -131,24 +108,11 @@ async function download(url, mode) {
   } else {
     args.push('-f', 'bv*[filesize<50M]+ba/b[filesize<50M]/b', '--merge-output-format', 'mp4');
   }
-  args.push(url);
-
   try {
-    await execFileAsync(bin, args, {
-      timeout: 180000,
-      maxBuffer: 8 * 1024 * 1024,
-      env: process.env
-    });
+    await runYouTube(url, args, { timeout: 180000 });
   } catch (e) {
-    const msg = (e.stderr || e.message || '').toString();
     cleanup(dir);
-    if (/max.filesize|File is larger|too large/i.test(msg)) {
-      return { ok: false, error: 'Arquivo maior que ' + MAX_MB + 'MB.' };
-    }
-    if (/Private|unavailable|not available|Sign in/i.test(msg)) {
-      return { ok: false, error: 'Video indisponivel ou privado.' };
-    }
-    return { ok: false, error: 'Falha no download.\n' + msg.slice(0, 180) };
+    return { ok: false, error: e.message };
   }
 
   const file = findOutputFile(dir);
@@ -188,7 +152,7 @@ async function download(url, mode) {
 function getInputUrl(ctx) {
   const fromArgs = (ctx.args || []).join(' ').trim();
   let url = extractUrl(fromArgs) || extractUrl(ctx.text || '') || extractUrl(ctx.parsed && ctx.parsed.body);
-  if (url && isYoutubeUrl(url)) return url;
+  if (url && isYouTubeUrl(url)) return url;
   try {
     const q = ctx.quoted;
     if (q) {
@@ -198,7 +162,7 @@ function getInputUrl(ctx) {
         (q.imageMessage && q.imageMessage.caption) ||
         '';
       url = extractUrl(qt);
-      if (url && isYoutubeUrl(url)) return url;
+      if (url && isYouTubeUrl(url)) return url;
     }
   } catch (_) {}
   return null;

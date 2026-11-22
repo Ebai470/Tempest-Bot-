@@ -6,3 +6,7 @@ tmp/
 *.bak*
 *BACKUP*
 /tempest-bot/
+
+# YouTube authentication (local only)
+cookies.txt
+.venv-ytdlp/

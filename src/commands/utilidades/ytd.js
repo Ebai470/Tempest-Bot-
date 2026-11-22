@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const execFileAsync = promisify(execFile);
+const { isYouTubeUrl, runYouTube } = require('../../services/youtubeDownload');
 const { withDownloadLock } = require('../../services/downloadQueue');
 
 function cleanYtUrl(u) {
@@ -29,25 +30,21 @@ async function runYtDlp(url, audioOnly) {
     '-N', '8',
     '--no-playlist', '--concurrent-fragments', '4',
     '--no-warnings',
-    '--js-runtimes', 'node',
     '-f', audioOnly
       ? 'bestaudio[ext=m4a]/bestaudio/best'
       : 'best[height<=720][ext=mp4]/best[ext=mp4]/best',
     '-o', out,
     '--max-filesize', '50M',
-    '--geo-bypass',
-    url
+    '--geo-bypass'
   ];
   if (audioOnly) {
     args.splice(1, 0, '-x', '--audio-format', 'mp3');
   }
   try {
-    await execFileAsync('yt-dlp', args, { timeout: 180000, maxBuffer: 20 * 1024 * 1024 });
+    await runYouTube(url, args, { timeout: 180000 });
   } catch (e) {
-    const err = (e.stderr || e.message || '').toString();
-    const ex = new Error(err.slice(0, 300) || 'yt-dlp falhou');
-    ex.dir = dir;
-    throw ex;
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
+    throw e;
   }
   const files = fs.readdirSync(dir).map(function (f) { return path.join(dir, f); }).filter(function (f) {
     return fs.statSync(f).isFile();
@@ -83,7 +80,7 @@ module.exports = [
     handler: withDownloadLock('ytd', async function (ctx) {
       const raw = ((ctx.args || []).join(' ') || ctx.text || '').trim();
       const url = cleanYtUrl(raw);
-      if (!url || !/youtu/i.test(url)) {
+      if (!isYouTubeUrl(url)) {
         return ctx.reply('Use: *ytd <link do youtube>*');
       }
       try {
@@ -119,7 +116,7 @@ module.exports = [
     handler: withDownloadLock('yta', async function (ctx) {
       const raw = ((ctx.args || []).join(' ') || ctx.text || '').trim();
       const url = cleanYtUrl(raw);
-      if (!url || !/youtu/i.test(url)) {
+      if (!isYouTubeUrl(url)) {
         return ctx.reply('Use: *yta <link do youtube>*');
       }
       try {

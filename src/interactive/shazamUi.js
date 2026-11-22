@@ -5,6 +5,7 @@ const nf = require('./nativeFlow');
 const web = require('../utils/webfetch');
 const mo = require('../utils/mediaOpt');
 const music = require('../services/musicDl');
+const { YouTubeDownloadError } = require('../services/youtubeDownload');
 
 const sessions = new Map();
 const busy = new Set();
@@ -49,6 +50,7 @@ async function handle(ctx, rest) {
     if (!r) return ctx.reply('❌ Não consegui baixar esta música agora. Tenta: *!play ' + (t.artist ? t.artist + ' - ' : '') + t.title + '*');
     await ctx.sock.sendMessage(ctx.jid, { audio: r.buf, mimetype: r.mimetype, fileName: safeName((t.artist ? t.artist + ' - ' : '') + t.title) + r.ext, ptt: false });
   } catch (e) {
+    if (e instanceof YouTubeDownloadError) return ctx.reply('❌ ' + e.message);
     console.error('[shazam dl]', e && e.message);
     return ctx.reply('❌ Falhou o download. Tenta de novo daqui a pouco.');
   } finally { busy.delete(token); }

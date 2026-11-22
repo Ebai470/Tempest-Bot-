@@ -4,24 +4,20 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const mo = require('../utils/mediaOpt');
+const { runYouTube } = require('./youtubeDownload');
 
 const net = { run: mo.run };
 
-function findYtDlp() {
-  const list = [path.join(process.env.HOME || '', '.local/bin/yt-dlp'), '/data/data/com.termux/files/usr/bin/yt-dlp', 'yt-dlp'];
-  for (const c of list) { try { if (c === 'yt-dlp' || fs.existsSync(c)) return c; } catch (_) {} }
-  return 'yt-dlp';
-}
-
 async function downloadAudio(query) {
-  const bin = process.env.YTDLP_BIN || findYtDlp();
+  const input = 'ytsearch3:' + query;
+  const options = { timeout: 180000, acceptMaxDownloads: true };
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tpm_'));
   const read = () => { const f = fs.readdirSync(dir).filter((n) => /\.(mp3|m4a|opus|webm|ogg)$/i.test(n))[0]; return f ? path.join(dir, f) : null; };
   try {
-    const base = ['ytsearch3:' + query, '--match-filter', 'duration>45 & duration<900 & !is_live', '--max-downloads', '1', '--no-warnings', '--no-check-certificates', '--max-filesize', '40M', '--concurrent-fragments', '4', '-o', path.join(dir, 'a.%(ext)s')];
-    await net.run(bin, base.concat(['-f', 'bestaudio[ext=m4a]/bestaudio/best', '-x', '--audio-format', 'mp3', '--audio-quality', '96K']), 180000);
+    const base = ['--match-filter', 'duration>45 & duration<900 & !is_live', '--max-downloads', '1', '--no-warnings', '--max-filesize', '40M', '--concurrent-fragments', '4', '-o', path.join(dir, 'a.%(ext)s')];
+    await runYouTube(input, base.concat(['-f', 'bestaudio[ext=m4a]/bestaudio/best', '-x', '--audio-format', 'mp3', '--audio-quality', '96K']), options);
     let f = read();
-    if (!f) { await net.run(bin, base.concat(['-f', 'bestaudio[ext=m4a]/bestaudio']), 180000); f = read(); }
+    if (!f) { await runYouTube(input, base.concat(['-f', 'bestaudio[ext=m4a]/bestaudio']), options); f = read(); }
     if (!f) return null;
     const buf = fs.readFileSync(f);
     if (buf.length < 5000) return null;

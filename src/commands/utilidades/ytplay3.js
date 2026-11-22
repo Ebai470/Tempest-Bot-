@@ -17,6 +17,7 @@ const path = require('path');
 const https = require('https');
 const http = require('http');
 const crypto = require('crypto');
+const { runYouTube } = require('../../services/youtubeDownload');
 const { withDownloadLock } = require('../../services/downloadQueue');
 
 const BOT = (function () { try { return require('../../config').botName || 'Tempest Bot'; } catch (_) { return 'Tempest Bot'; } })();
@@ -29,20 +30,6 @@ function writeCfg(c) { try { fs.mkdirSync(path.dirname(CFG_FILE), { recursive: t
 const UA = 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36';
 
 /* ---------- utilidades ---------- */
-function findYtDlp() {
-  const list = [path.join(process.env.HOME || '', '.local/bin/yt-dlp'), '/data/data/com.termux/files/usr/bin/yt-dlp'];
-  for (const c of list) { try { if (fs.existsSync(c)) return c; } catch (_) {} }
-  return 'yt-dlp';
-}
-function run(args, timeoutMs) {
-  return new Promise(function (resolve, reject) {
-    const env = Object.assign({}, process.env, { PATH: (process.env.HOME || '') + '/.local/bin:' + (process.env.PATH || '') });
-    execFile(findYtDlp(), args, { timeout: timeoutMs || 150000, maxBuffer: 40 * 1024 * 1024, env: env }, function (err, stdout, stderr) {
-      if (err) return reject(new Error((stderr || err.message || 'erro').toString().slice(0, 300)));
-      resolve(stdout || '');
-    });
-  });
-}
 function getBuf(url, depth) {
   return new Promise(function (resolve, reject) {
     const lib = String(url).startsWith('https') ? https : http;
@@ -133,22 +120,8 @@ async function findLyrics(title, artist, dur) {
 }
 
 /* ---------- busca + download ---------- */
-let _jsrt = true;
-function cookieArgs() {
-  const c = path.join(process.cwd(), 'cookies.txt');
-  try { if (fs.existsSync(c)) return ['--cookies', c]; } catch (_) {}
-  return [];
-}
-async function ytRun(args, timeoutMs) {
-  const base = cookieArgs();
-  try { return await run((_jsrt ? ['--js-runtimes', 'node'] : []).concat(base, args), timeoutMs); }
-  catch (e) {
-    if (_jsrt && /no such option|unrecognized arguments|js-runtimes/i.test(String(e.message))) { _jsrt = false; return run(base.concat(args), timeoutMs); }
-    throw e;
-  }
-}
 async function quickSearch(query) {
-  const raw = await ytRun(['ytsearch1:' + query, '--flat-playlist', '--dump-json', '--no-warnings', '--no-check-certificates'], 45000);
+  const raw = await runYouTube('ytsearch1:' + query, ['--flat-playlist', '--dump-json', '--no-warnings'], { timeout: 45000 });
   const line = raw.split('\n').find(function (l) { return l.trim().startsWith('{'); });
   let i = null; try { i = line ? JSON.parse(line) : null; } catch (_) {}
   if (!i || !i.id) throw new Error('Não encontrei essa música.');
@@ -159,18 +132,15 @@ async function downloadYt(id, outDir, bag, raw) {
   const stamp = Date.now();
   const tpl = path.join(outDir, 'y3_' + stamp + '.%(ext)s');
   const base = (raw ? ['-f', 'bestaudio'] : ['-f', 'bestaudio[ext=m4a]/bestaudio/best', '-x', '--audio-format', 'mp3', '--audio-quality', '128K'])
-    .concat(['--no-playlist', '--no-warnings', '--no-check-certificates', '--retries', '3', '-o', tpl, url]);
-  const tries = [[], ['--extractor-args', 'youtube:player_client=tv_embedded']];
-  let lastErr = null;
-  for (let i = 0; i < tries.length; i++) {
-    try { await ytRun(tries[i].concat(base), 100000); lastErr = null; break; } catch (e) { lastErr = e; }
-    console.log('[ytplay3] download tentativa ' + (i + 1) + ' falhou: ' + String(lastErr && lastErr.message).slice(0, 160));
-  }
+    .concat(['--no-playlist', '--no-warnings', '--retries', '3', '-o', tpl]);
+  let failure;
+  try { await runYouTube(url, base, { timeout: 100000 }); } catch (err) { failure = err; }
   const files = fs.readdirSync(outDir).filter(function (f) { return f.startsWith('y3_' + stamp); }).map(function (f) { return path.join(outDir, f); });
   files.forEach(function (f) { bag.push(f); });
+  if (failure) throw failure;
   files.sort(function (x, y) { return fs.statSync(y).size - fs.statSync(x).size; });
   const audio = (!raw && files.find(function (f) { return /\.mp3$/i.test(f); })) || files[0];
-  if (!audio || fs.statSync(audio).size < 1000) throw new Error('Não consegui baixar o áudio.' + (lastErr ? ' ' + String(lastErr.message).slice(0, 120) : ''));
+  if (!audio || fs.statSync(audio).size < 1000) throw new Error('Não consegui baixar o áudio.');
   return audio;
 }
 // converte para o tamanho pedido: Opus (melhor qualidade por KB) ou MP3 (toca em qualquer aparelho)
