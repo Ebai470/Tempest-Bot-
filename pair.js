@@ -1,14 +1,12 @@
 const { default: makeWASocket, useMultiFileAuthState, fetchLatestBaileysVersion, Browsers, DisconnectReason } = require('@whiskeysockets/baileys');
 const pino = require('pino');
-const NUMERO = '258880465671';
+const NUMERO = process.argv[2];
+const PASTA = process.argv[3] || './pairing-new';
+if (!NUMERO) { console.log('Use: node pair.js 258XXXXXXXXX [pasta]'); process.exit(1); }
 
 async function start() {
-  const { state, saveCreds } = await useMultiFileAuthState('./session-tempest');
-  let version;
-  try { ({ version } = await fetchLatestBaileysVersion()); }
-  catch (e) { console.log('Falha ao buscar versao:', e.message); }
-  console.log('Versao WA:', version);
-
+  const { state, saveCreds } = await useMultiFileAuthState(PASTA);
+  const { version } = await fetchLatestBaileysVersion();
   const sock = makeWASocket({
     version,
     auth: state,
