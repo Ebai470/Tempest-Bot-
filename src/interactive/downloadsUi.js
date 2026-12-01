@@ -31,7 +31,7 @@ function run(args, timeoutMs, watchCancel) {
     const env = Object.assign({}, process.env, { PATH: (process.env.HOME || '') + '/.local/bin:' + (process.env.PATH || '') });
     const child = execFile(findYtDlp(), args, { timeout: timeoutMs || 120000, maxBuffer: 40 * 1024 * 1024, env: env }, (err, stdout, stderr) => {
       if (iv) clearInterval(iv);
-      if (err) return reject(new Error((stderr || err.message || 'erro').toString().slice(0, 300)));
+      if (err) return reject(new Error((stderr || err.message || 'erro').toString()));
       resolve(stdout || '');
     });
     let iv = null;
@@ -163,31 +163,41 @@ async function sendChoice(ctx, job, meta, similar) {
 
 // TP_YT: tenta varios clientes do YouTube (idade/login) + cookies.txt
 let ytNode = true;
+let ytRemoteComponents = true;
 function cookiesArgs() {
   const c = getEnv('YT_COOKIES') || path.join(process.cwd(), 'cookies.txt');
   try { if (fs.existsSync(c)) return ['--cookies', c]; } catch (_) {}
   return [];
 }
-const YT_TRIES = [[], ['--extractor-args', 'youtube:player_client=tv_embedded'], ['--extractor-args', 'youtube:player_client=android_vr'], ['--extractor-args', 'youtube:player_client=ios'], ['--extractor-args', 'youtube:player_client=mweb']];
+const YT_TRIES = [[], ['--extractor-args', 'youtube:player_client=web_embedded'], ['--extractor-args', 'youtube:player_client=android_vr'], ['--extractor-args', 'youtube:player_client=ios'], ['--extractor-args', 'youtube:player_client=mweb']];
 const isYt = (u) => /(?:youtube\.com|youtu\.be|youtube-nocookie\.com)/i.test(String(u || ''));
 async function runDl(url, args, timeoutMs, watch) {
   if (!isYt(url)) return run(args, timeoutMs, watch);
   let lastErr = null;
   const base = cookiesArgs();
   for (let i = 0; i < YT_TRIES.length; i++) {
-    const extra = (ytNode ? ['--js-runtimes', 'node'] : []).concat(base, YT_TRIES[i]);
+    const extra = (ytNode ? ['--js-runtimes', 'node:' + process.execPath] : [])
+      .concat(ytRemoteComponents ? ['--remote-components', 'ejs:github'] : [], base, YT_TRIES[i]);
     try { return await run(extra.concat(args), timeoutMs, watch); }
     catch (e) {
       lastErr = e;
       const m = String(e.message || '');
       if (/kill|SIGKILL/i.test(m)) throw e;
-      if (ytNode && /no such option|unrecognized arguments|js-runtimes/i.test(m)) { ytNode = false; i--; continue; }
+      if (ytNode && /(?:no such option|unrecognized arguments?):[^\n]*--js-runtimes/i.test(m)) { ytNode = false; i--; continue; }
+      if (ytRemoteComponents && /(?:no such option|unrecognized arguments?):[^\n]*--remote-components/i.test(m)) { ytRemoteComponents = false; i--; continue; }
       if (/Private video|Video unavailable|has been removed|copyright|not available in your country|members-only/i.test(m) && !/sign in|age/i.test(m)) break;
     }
   }
   const m = String((lastErr && lastErr.message) || '');
   if (/confirm your age|sign in to confirm|not a bot|--cookies/i.test(m)) {
-    throw new Error('O YouTube pediu login/idade para este vídeo. Coloque um arquivo cookies.txt do YouTube na pasta do bot e tente de novo (e atualize: pip install -U "yt-dlp[default]").');
+    const e = new Error('O YouTube pediu login/idade para este vídeo. Coloque um arquivo cookies.txt do YouTube na pasta do bot e tente de novo (e atualize: pip install -U "yt-dlp[default]").');
+    e.code = 'YT_LOGIN_REQUIRED';
+    throw e;
+  }
+  if (/requested format is not available/i.test(m)) {
+    const e = new Error('Não foi possível obter formatos de áudio ou vídeo do YouTube. Atualize: pip install -U "yt-dlp[default]" e tente novamente.');
+    e.code = 'YT_NO_FORMATS';
+    throw e;
   }
   throw lastErr || new Error('Falha ao baixar');
 }
@@ -255,7 +265,10 @@ async function download(job, choice, onStatus) {
     const h = parseInt(choice.slice(1), 10);
     const fmt = h ? 'bv*[height<=' + h + ']+ba/b[height<=' + h + ']/bv*+ba/b' : 'bv*+ba/b';
     try { await runDl(job.url, ['-f', fmt, '--merge-output-format', 'mp4'].concat(common), 240000, true); }
-    catch (e) { if (/kill|SIGKILL/i.test(e.message)) throw e; await runDl(job.url, ['-f', 'best'].concat(common), 240000, true); }
+    catch (e) {
+      if (/kill|SIGKILL/i.test(e.message) || e.code === 'YT_LOGIN_REQUIRED' || e.code === 'YT_NO_FORMATS') throw e;
+      await runDl(job.url, ['-f', 'best'].concat(common), 240000, true);
+    }
   }
   const files = fs.readdirSync(outDir).filter((f) => f.startsWith('ui_' + stamp)).map((f) => path.join(outDir, f));
   const file = files.find((f) => /\.(mp3|mp4|m4a|webm|mkv|opus)$/i.test(f)) || files[0];
